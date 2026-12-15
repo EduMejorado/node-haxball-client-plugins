@@ -1,0 +1,13 @@
+{
+  "name": "node-haxball-client-plugins",
+  "private": true,
+  "description": "Plugins for node-haxball-client, installable from the client.",
+  "type": "module",
+  "scripts": {
+    "check": "node scripts/catalog.mjs",
+    "build": "node scripts/catalog.mjs --build"
+  },
+  "dependencies": {
+    "node-haxball": "2.3.0"
+  }
+}
