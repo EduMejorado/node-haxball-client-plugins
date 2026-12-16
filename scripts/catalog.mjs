@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { detectUses } from "./uses.mjs";
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -18,22 +19,6 @@ const PLUGINS = path.join(ROOT, "plugins");
 const DIST = path.join(ROOT, "dist");
 const MAX_BYTES = 300 * 1024;
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}\.js$/;
-
-// What a plugin can reach beyond the game, shown to players before they install it. Only a hint
-// for players and reviewers: reading the code is what tells what a plugin does.
-const NODE_MODULES = ["child_process", "fs", "fs/promises", "os", "path", "net", "http", "https", "dgram", "dns", "tls", "worker_threads", "vm", "process"];
-function detectUses(code) {
-  const uses = new Set();
-  for (const m of code.matchAll(/require\(\s*["'`](?:node:)?([a-z_/]+)["'`]\s*\)/g)) {
-    const name = m[1];
-    if (name === "child_process") uses.add("programs");
-    else if (name.startsWith("fs") || name === "path" || name === "os") uses.add("files");
-    else if (NODE_MODULES.includes(name)) uses.add("system");
-    else uses.add("modules");
-  }
-  if (/\b(fetch|WebSocket|XMLHttpRequest|EventSource)\s*\(/.test(code) || /new\s+WebSocket\b/.test(code)) uses.add("internet");
-  return [...uses].sort();
-}
 
 // The client API version a plugin needs, when it checks app.version (e.g. `app.version >= 3`).
 function detectClientApi(code) {

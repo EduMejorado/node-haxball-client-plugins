@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "node scripts/catalog.mjs",
-    "build": "node scripts/catalog.mjs --build"
+    "build": "node scripts/catalog.mjs --build",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "node-haxball": "2.3.0"
