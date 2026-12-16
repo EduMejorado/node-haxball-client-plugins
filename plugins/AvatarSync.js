@@ -2,11 +2,12 @@ module.exports = function (API) {
   const { Plugin, VariableType } = API;
   Object.setPrototypeOf(this, Plugin.prototype);
   Plugin.call(this, "AvatarSync", false, {
-    version: "3.0",
+    version: "3.5",
     author: "JerryOldson",
     description:
       "Sincroniza los avatares (imágenes y GIFs animados) entre los jugadores que usan la app. " +
-      "Tu avatar se elige en Configuración → Misc → Avatar; este plugin lo sube y muestra el de los demás.",
+      "Tu avatar se elige en Configuración → Misc → Avatar; este plugin lo sube y muestra el de los demás. " +
+      "Con teamStyle se ve el color del equipo sobre los avatares: anillo, borde, tinte o ninguno, cada uno con su color, grosor y opacidad.",
   });
 
   this.defineVariable({
@@ -28,6 +29,41 @@ module.exports = function (API) {
     type: VariableType.Boolean,
     value: true,
   });
+  this.defineVariable({
+    name: "teamStyle",
+    description:
+      "Cómo se ve el equipo en los jugadores con avatar. Anillo: banda con el uniforme en el contorno. " +
+      "Borde: contorno grueso del color del equipo. Tinte: el color del equipo desde el borde, con el centro limpio. Ninguno: solo el avatar.",
+    type: VariableType.String,
+    value: "tinte",
+    // Haxballcito lo muestra como menú; el cliente oficial, como texto.
+    range: { max: 10, options: [["anillo", "Anillo"], ["borde", "Borde"], ["tinte", "Tinte"], ["ninguno", "Ninguno"]] },
+  });
+  // Ajustes de cada estilo. Haxballcito muestra solo los del estilo elegido (range.showWhen); el
+  // cliente oficial los muestra todos.
+  const STYLED = ["anillo", "borde", "tinte"];
+  const percent = (name, description, value, min, styles) =>
+    this.defineVariable({ name, description, type: VariableType.Integer, value, range: { min, max: 100, step: 5, showWhen: { teamStyle: styles } } });
+  this.defineVariable({
+    name: "teamRedColor",
+    description: "Color para el equipo rojo. Con «none» se usa el uniforme del equipo en la sala.",
+    type: VariableType.Color,
+    value: -1,
+    range: { showWhen: { teamStyle: STYLED } },
+  });
+  this.defineVariable({
+    name: "teamBlueColor",
+    description: "Color para el equipo azul. Con «none» se usa el uniforme del equipo en la sala.",
+    type: VariableType.Color,
+    value: -1,
+    range: { showWhen: { teamStyle: STYLED } },
+  });
+  percent("ringWidth", "Grosor del anillo, en % del radio del jugador.", 30, 10, ["anillo"]);
+  percent("ringOpacity", "Opacidad del anillo (%).", 100, 10, ["anillo"]);
+  percent("borderWidth", "Grosor del borde, en % del radio del jugador.", 20, 5, ["borde"]);
+  percent("borderOpacity", "Opacidad del borde (%).", 100, 10, ["borde"]);
+  percent("tintOpacity", "Intensidad del tinte en el borde (%).", 90, 10, ["tinte"]);
+  percent("tintReach", "Hasta dónde entra el tinte hacia el centro, en % del radio (100 = cubre todo el avatar).", 55, 10, ["tinte"]);
   this.defineVariable({
     name: "syncEverySec",
     description: "Cada cuántos segundos se revisa si los jugadores de la sala cambiaron su avatar. Los que entran se revisan enseguida.",
@@ -369,6 +405,136 @@ module.exports.client = function (app) {
       setTimeout(syncTick, 500);
     })
   );
+
+  // --- Color del equipo sobre los avatares ---
+  // Con avatar, la imagen tapa el uniforme y no se ve el equipo. Se dibuja encima del disco:
+  // anillo (banda con el uniforme en el contorno), borde (contorno grueso del color del equipo) o
+  // tinte (el color del equipo entra desde el borde y deja limpio el centro). El filo exterior
+  // sigue negro, y blanco al chutar, como el del juego.
+  const TEAM_STYLES = ["anillo", "borde", "tinte", "ninguno"];
+  const DEFAULT_TEAM = { 1: { inner: [15035990], angle: 0 }, 2: { inner: [5671397], angle: 0 } };
+  const teamStyle = () => {
+    const s = norm(app.variables.teamStyle).toLowerCase();
+    return TEAM_STYLES.includes(s) ? s : "tinte";
+  };
+  const hex = (n) => "#" + ((n >>> 0) & 0xffffff).toString(16).padStart(6, "0");
+  const shape = (ctx, x, y, r, square) => {
+    if (square) ctx.rect(x - r, y - r, 2 * r, 2 * r);
+    else ctx.arc(x, y, r, 0, Math.PI * 2);
+  };
+  const outline = (ctx, x, y, r, square, width, color) => {
+    ctx.beginPath();
+    shape(ctx, x, y, r, square);
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  };
+  // Las franjas del uniforme, como las dibuja el juego (angle va de 0 a 255 = media vuelta).
+  // Número 0xRRGGBB (Configuración) o "#rrggbb" (HUD); -1 o vacío = el uniforme.
+  const customColor = (v) => {
+    if (typeof v === "number") return v >= 0 ? v & 0xffffff : null;
+    const m = /^#?([0-9a-f]{6})$/i.exec(String(v || "").trim());
+    return m ? parseInt(m[1], 16) : null;
+  };
+  const pct = (v, def, min) => {
+    const n = Number(v);
+    return Math.min(100, Math.max(min, Number.isFinite(n) ? n : def)) / 100;
+  };
+  const fillUniform = (ctx, x, y, r, colors) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate((Math.PI * (colors.angle || 0)) / 128);
+    const n = colors.inner.length;
+    const w = (2 * r) / n;
+    colors.inner.forEach((c, i) => {
+      ctx.fillStyle = hex(c);
+      ctx.fillRect(-r + i * w, -r, w + (i < n - 1 ? 1 : 0), 2 * r);
+    });
+    ctx.restore();
+  };
+  // Banda de ancho `width` desde el borde exterior del disco hacia dentro, con filos finos.
+  const band = (ctx, x, y, outer, width, square, thin, kicking, alpha, fill) => {
+    ctx.save();
+    ctx.beginPath();
+    shape(ctx, x, y, outer, square);
+    shape(ctx, x, y, outer - width, square);
+    ctx.clip("evenodd");
+    ctx.globalAlpha = alpha;
+    fill();
+    ctx.restore();
+    outline(ctx, x, y, outer - width, square, thin, "rgba(0,0,0,0.8)");
+    outline(ctx, x, y, outer - thin / 2, square, thin, kicking ? "#ffffff" : "#000000");
+  };
+  if (typeof app.addOverlay === "function") {
+    removers.push(
+      app.addOverlay(({ ctx, room, state, toScreen }) => {
+        const style = teamStyle();
+        const discs = state && state.gameState && state.gameState.physicsState && state.gameState.physicsState.discs;
+        if (style === "ninguno" || !discs || !room) return;
+        const withAvatar = new Set(applied.keys());
+        if (hasOwnAvatar) withAvatar.add(room.currentPlayerId);
+        if (!withAvatar.size) return;
+        // Escala de cada eje: con resoluciones que no son 16:9 el juego estira el campo y los discos
+        // quedan ovalados, así que se dibuja en unidades del mapa con la misma escala que el juego.
+        const o = toScreen(0, 0), ux = toScreen(1, 0), uy = toScreen(0, 1);
+        if (!o || !ux || !uy) return;
+        const a = ux.x - o.x, b = ux.y - o.y, c = uy.x - o.x, d = uy.y - o.y;
+        const px = Math.min(Math.hypot(a, b), Math.hypot(c, d)); // px de pantalla por unidad del mapa (el eje menor)
+        if (!(px > 0)) return;
+        const renderer = room.renderer || {};
+        const square = !!renderer.squarePlayers;
+        const stroke = Math.max(0, (renderer.discLineWidth != null ? renderer.discLineWidth : 4) - 2);
+        const thin = Math.max(1 / px, 0.9); // al menos 1 px de pantalla
+        const players = state.players || [];
+        for (const disc of discs) {
+          if (!disc || disc.playerId == null || !withAvatar.has(disc.playerId)) continue;
+          const pl = players.find((p) => p.id === disc.playerId);
+          const teamId = pl && pl.team && pl.team.id != null ? pl.team.id : pl && pl.team;
+          if (teamId !== 1 && teamId !== 2) continue;
+          const own = state.teamColors && state.teamColors[teamId];
+          const custom = customColor(teamId === 1 ? app.variables.teamRedColor : app.variables.teamBlueColor);
+          const colors =
+            custom != null ? { inner: [custom], angle: 0 }
+            : renderer.showTeamColors !== false && own && own.inner && own.inner.length ? own
+            : DEFAULT_TEAM[teamId];
+          const R = disc.radius;
+          if (R * px <= 3) continue;
+          const p = toScreen(disc.pos.x, disc.pos.y);
+          if (!p) continue;
+          const outer = R + stroke / 2; // borde exterior del contorno del juego
+          const kicking = !!(pl && pl.isKicking);
+          ctx.save();
+          ctx.transform(a, b, c, d, p.x, p.y);
+          if (style === "anillo") {
+            const v = app.variables;
+            band(ctx, 0, 0, outer, Math.max(2 / px, R * pct(v.ringWidth, 30, 10)), square, thin, kicking, pct(v.ringOpacity, 100, 10), () =>
+              fillUniform(ctx, 0, 0, outer, colors)
+            );
+          } else if (style === "borde") {
+            const v = app.variables;
+            band(ctx, 0, 0, outer, Math.max(2 / px, R * pct(v.borderWidth, 20, 5)), square, thin, kicking, pct(v.borderOpacity, 100, 10), () => {
+              ctx.fillStyle = hex(colors.inner[0]);
+              ctx.fillRect(-outer, -outer, 2 * outer, 2 * outer);
+            });
+          } else {
+            const r = R - stroke / 2; // dentro del contorno
+            ctx.beginPath();
+            shape(ctx, 0, 0, r, square);
+            ctx.clip();
+            const reach = pct(app.variables.tintReach, 55, 10);
+            const edge = square ? r * 1.41 : r;
+            const glow = ctx.createRadialGradient(0, 0, edge * (1 - reach), 0, 0, edge);
+            const alpha = Math.round(pct(app.variables.tintOpacity, 90, 10) * 255).toString(16).padStart(2, "0");
+            glow.addColorStop(0, hex(colors.inner[0]) + "00");
+            glow.addColorStop(1, hex(colors.inner[0]) + alpha);
+            ctx.fillStyle = glow;
+            ctx.fillRect(-r, -r, 2 * r, 2 * r);
+          }
+          ctx.restore();
+        }
+      })
+    );
+  }
 
   // --- Comando de chat ---
   const HELP = "Uso: /avatarsync sync (sincroniza ahora) | /avatarsync status | /avatarsync clear (quita tu avatar del servidor) | /avatarsync token. Tu avatar se elige en Configuración → Misc → Avatar.";
