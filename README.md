@@ -1,57 +1,59 @@
-# Plugins de node-haxball-client
+# node-haxball-client plugins
 
-Plugins para [node-haxball-client](https://github.com/wxyz-abcd/node-haxball-client) que se instalan desde el cliente: **Configuración → Plugins → Explorar**.
+Plugins for [node-haxball-client](https://github.com/wxyz-abcd/node-haxball-client), installable from the client: **Settings → Plugins → Explore**.
 
-> **Los plugins corren con acceso completo a tu computadora.** Cada plugin y cada actualización se revisa antes de publicarse, y el cliente comprueba que el archivo que descarga sea exactamente el revisado. Igual, instalá solo lo que necesites.
+> **Plugins run with full access to your computer.** Every plugin and every update is reviewed before it is published, and the client checks that the file it downloads is exactly the reviewed one. Still, install only what you need.
 
-## Publicar un plugin
+## Publishing a plugin
 
-La forma más fácil es desde el cliente: en **Configuración → Plugins**, abrí tu plugin y tocá **Publicar**. Se abre GitHub con el archivo listo; GitHub crea tu copia del repositorio y te propone abrir el pull request.
+1. [Fork this repository](https://github.com/jerryoldson/node-haxball-client-plugins/fork).
+2. In your fork, add your plugin as **a single file** `plugins/<Name>.js`, where `<Name>` is the plugin's name (on GitHub: **Add file → Create new file**, or **Upload files**).
+3. Open a pull request from your fork (GitHub offers it under **Contribute → Open pull request**) and fill in the template.
 
-A mano:
-
-1. Hacé un fork de este repositorio.
-2. Agregá tu plugin como **un solo archivo** `plugins/<Nombre>.js`, donde `<Nombre>` es el nombre del plugin.
-3. Abrí un pull request y completá la plantilla.
-
-El archivo tiene la forma de siempre, con `version`, `author` y `description`:
+The file has the usual shape, with `version`, `author` and `description`:
 
 ```js
 module.exports = function (API) {
   const { Plugin } = API;
   Object.setPrototypeOf(this, Plugin.prototype);
-  Plugin.call(this, "MiPlugin", false, {
+  Plugin.call(this, "MyPlugin", false, {
     version: "1.0",
-    author: "tu nick",
-    description: "Qué hace el plugin.",
+    author: "your nick",
+    description: "What the plugin does.",
   });
 };
 ```
 
-Para actualizarlo, cambiá el archivo y subí la `version`.
+To update a plugin, change its file in a new pull request and raise its `version`.
 
-Una verificación automática carga cada plugin como lo hace el cliente y revisa:
+An automatic check loads each plugin the way the client does and verifies:
 
-- que el archivo exporte un plugin y que se llame igual que el archivo;
-- que tenga `version`, `author` y `description`;
-- que no pese más de 300 KB y que no haya dos plugins con el mismo nombre.
+- that the file exports a plugin named like the file;
+- that it has `version`, `author` and `description`;
+- that it is not over 300 KB and that no two plugins share a name.
 
-Después, alguien revisa el código a mano. Los plugins que usan internet, archivos o programas de la computadora se revisan con más cuidado: explicá en el PR para qué lo necesitás.
+Then someone reviews the code by hand. Plugins that use the internet, files or programs of the computer get a closer look: explain in the pull request what they need it for.
 
-Al publicar aceptás que tu plugin se distribuya bajo la [licencia MIT](LICENSE) de este repositorio.
+By publishing, you agree that your plugin is distributed under this repository's [MIT license](LICENSE).
 
-## Cómo funciona
+## How it works
 
-Al mergear a `main`, la Action **Publish catalog** genera `index.json` con cada plugin, su versión, el hash SHA-256 del archivo y qué usa (internet, archivos, programas), y lo publica junto con los plugins en GitHub Pages:
+On every merge to `main`, the **Publish catalog** Action builds `index.json` with each plugin, its version, the SHA-256 hash of its file and what it uses, and publishes it with the plugins on GitHub Pages:
 
 `https://jerryoldson.github.io/node-haxball-client-plugins/index.json`
 
-El cliente descarga ese índice, y al instalar baja el plugin y compara su hash antes de guardarlo.
+The client downloads that index; when installing, it downloads the plugin and compares its hash before saving it.
 
-Para probar la verificación localmente: `npm install` y `npm run check` (o `npm run build` para generar `dist/`).
+What a plugin uses is detected from its code and shown to players before they install it:
 
----
+| Use | When |
+|---|---|
+| `internet` | it calls `fetch`, `WebSocket`, `XMLHttpRequest` or `EventSource` |
+| `files` | it loads `fs`, `path` or `os` |
+| `programs` | it loads `child_process` |
+| `system` | it loads other Node modules (`net`, `http`, `process`...), or uses `require` or `import()` in a way that does not tell which module |
+| `modules` | it loads other packages |
 
-## English
+It is only a hint: reading the code is what tells what a plugin does.
 
-Plugins for node-haxball-client, installable from the client (**Settings → Plugins → Explore**). To publish one, use **Publish** on your plugin in the client, or open a pull request adding a single file `plugins/<Name>.js` whose plugin is named `<Name>` and has `version`, `author` and `description`. Every plugin and update is reviewed before it is published, and the client checks the SHA-256 of what it downloads against the catalog. Plugins run with full access to your computer: install only what you need.
+To run the checks locally: `npm install`, then `npm test` and `npm run check` (or `npm run build` to generate `dist/`).
