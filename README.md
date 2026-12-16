@@ -34,7 +34,11 @@ An automatic check loads each plugin the way the client does and verifies:
 
 Then someone reviews the code by hand. Plugins that use the internet, files or programs of the computer get a closer look: explain in the pull request what they need it for.
 
-By publishing, you agree that your plugin is distributed under this repository's [MIT license](LICENSE).
+Large data a plugin needs, such as game levels or images, can be downloaded when the plugin first runs instead of going in the file: from a fixed URL, checking its SHA-256 against a hash written in the plugin, so it cannot change without a new reviewed version. Code cannot: everything a plugin runs must be in its file.
+
+### License
+
+Plugins are distributed under this repository's [MIT license](LICENSE), unless the plugin's file states another one. A plugin that includes code under another license (for example GPL) says so at the top of its file, with that license and where to get the source of what it includes; mark it in the pull request.
 
 ## How it works
 
