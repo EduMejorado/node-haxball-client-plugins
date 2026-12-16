@@ -46,6 +46,15 @@ module.exports = function (API) {
     range: { max: 10, options: [["anillo", "Anillo"], ["borde", "Borde"], ["tinte", "Tinte"], ["ninguno", "Ninguno"]] },
   });
   this.defineVariable({
+    name: "Show on",
+    description:
+      "A quién se le dibuja el color del equipo: todos, solo los de tu equipo (equipo) o solo los rivales (rivales). " +
+      "Mirando desde la tribuna se ve en todos.",
+    type: VariableType.String,
+    value: "todos",
+    range: Object.assign({ max: 10, options: [["todos", "Todos"], ["equipo", "Solo mi equipo"], ["rivales", "Solo los rivales"]] }, when(STYLED)),
+  });
+  this.defineVariable({
     name: "Red color",
     description: "Color del equipo rojo sobre los avatares. Con «none» marcado se usa el uniforme de la sala.",
     type: VariableType.Color,
@@ -416,8 +425,11 @@ module.exports.client = function (app) {
   const TEAM_STYLES = ["anillo", "borde", "tinte", "ninguno"];
   const STYLE_LABELS = { anillo: "Anillo", borde: "Borde", tinte: "Tinte", ninguno: "Ninguno" };
   const DEFAULT_TEAM = { 1: { inner: [15035990], angle: 0 }, 2: { inner: [5671397], angle: 0 } };
+  const SHOW_ON = ["todos", "equipo", "rivales"];
+  const SHOW_LABELS = { todos: "Todos", equipo: "Solo mi equipo", rivales: "Solo los rivales" };
   const STYLE_DEFAULTS = {
     "Team style": "tinte",
+    "Show on": "todos",
     "Red color": -1,
     "Blue color": -1,
     "Ring width": 30,
@@ -524,8 +536,10 @@ module.exports.client = function (app) {
   // Los ajustes del estilo, ya interpretados. get(name) da el valor de cada ajuste.
   const readStyle = (get) => {
     const style = norm(get("Team style")).toLowerCase();
+    const showOn = norm(get("Show on")).toLowerCase();
     return {
       style: TEAM_STYLES.includes(style) ? style : "tinte",
+      showOn: SHOW_ON.includes(showOn) ? showOn : "todos",
       red: customColor(get("Red color")),
       blue: customColor(get("Blue color")),
       ringWidth: pct(get("Ring width"), 30, 10),
@@ -539,6 +553,10 @@ module.exports.client = function (app) {
   // Mientras el panel está abierto, sus valores se ven en la cancha al momento.
   let panelLive = null;
   const currentStyle = () => readStyle((name) => (panelLive && has(panelLive, name) ? panelLive[name] : styleValue(name)));
+  // ¿Se dibuja el color en un jugador de este equipo? myTeam: el tuyo (1 o 2); en la tribuna, todos.
+  const showsTeam = (s, teamId, myTeam) =>
+    s.showOn === "todos" || (myTeam !== 1 && myTeam !== 2) || (s.showOn === "equipo") === (teamId === myTeam);
+  const teamOf = (pl) => (pl && pl.team && pl.team.id != null ? pl.team.id : pl && pl.team);
   // Los colores de un equipo: el elegido, o el uniforme de la sala, o el rojo / azul de siempre.
   const teamColorsFor = (s, teamId, roomColors, showTeamColors) => {
     const custom = teamId === 1 ? s.red : s.blue;
@@ -633,11 +651,13 @@ module.exports.client = function (app) {
         const square = !!renderer.squarePlayers;
         const stroke = Math.max(0, (renderer.discLineWidth != null ? renderer.discLineWidth : 4) - 2);
         const players = state.players || [];
+        const myTeam = teamOf(players.find((p) => p.id === room.currentPlayerId));
         for (const disc of discs) {
           if (!disc || disc.playerId == null || !withAvatar.has(disc.playerId)) continue;
           const pl = players.find((p) => p.id === disc.playerId);
-          const teamId = pl && pl.team && pl.team.id != null ? pl.team.id : pl && pl.team;
+          const teamId = teamOf(pl);
           if (teamId !== 1 && teamId !== 2) continue;
+          if (!showsTeam(s, teamId, myTeam)) continue;
           if (disc.radius * px <= 3) continue;
           const p = toScreen(disc.pos.x, disc.pos.y);
           if (!p) continue;
@@ -719,6 +739,13 @@ module.exports.client = function (app) {
         hint.textContent = "No pude mostrar tu avatar en la vista previa.";
       }
     }).catch(() => {});
+    // En la vista previa, tu equipo es en el que jugás ahora; si no jugás, el rojo.
+    function previewTeam() {
+      const st = app.room && app.room.state;
+      const me = st && st.players && app.room && st.players.find((p) => p.id === app.room.currentPlayerId);
+      const t = teamOf(me);
+      return t === 2 ? 2 : 1;
+    }
     function drawPreview() {
       const ctx = canvas.getContext("2d");
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -731,7 +758,9 @@ module.exports.client = function (app) {
       const square = !!renderer.squarePlayers;
       const stroke = Math.max(0, (renderer.discLineWidth != null ? renderer.discLineWidth : 4) - 2);
       const R = 15, px = 2.5;
+      const myTeam = previewTeam();
       [[1, W * 0.3, "Rojo"], [2, W * 0.7, "Azul"]].forEach(([teamId, cx, label]) => {
+        if (s.style !== "ninguno" && s.showOn !== "todos") label += teamId === myTeam ? " · tu equipo" : " · rival";
         const cy = H / 2 - 6;
         ctx.save();
         ctx.translate(cx, cy);
@@ -745,7 +774,7 @@ module.exports.client = function (app) {
         else fillUniform(ctx, 0, 0, R, teamColorsFor({ red: null, blue: null }, teamId, roomColors, renderer.showTeamColors));
         ctx.restore();
         outline(ctx, 0, 0, R, square, stroke, "#000000");
-        if (picture) drawTeamMark(ctx, s, teamColorsFor(s, teamId, roomColors, renderer.showTeamColors), R, stroke, px, square, false);
+        if (picture && showsTeam(s, teamId, myTeam)) drawTeamMark(ctx, s, teamColorsFor(s, teamId, roomColors, renderer.showTeamColors), R, stroke, px, square, false);
         ctx.restore();
         ctx.fillStyle = "rgba(255,255,255,.85)";
         ctx.font = "12px 'Open Sans',Arial,sans-serif";
@@ -835,6 +864,16 @@ module.exports.client = function (app) {
         controls.appendChild(el("div", "color:#9aa6ad;margin:6px 0 2px", "Solo el avatar, sin el color del equipo."));
         return select;
       }
+      const r2 = row("Mostrar en");
+      const who = el("select", inputCss + ";flex:1");
+      for (const k of SHOW_ON) {
+        const opt = el("option", "", SHOW_LABELS[k]);
+        opt.value = k;
+        who.appendChild(opt);
+      }
+      who.value = s.showOn;
+      who.onchange = () => change("Show on", who.value, true);
+      r2.appendChild(who);
       teamColor("Rojo", "Red color", 1);
       teamColor("Azul", "Blue color", 2);
       if (s.style === "anillo") {
@@ -855,7 +894,7 @@ module.exports.client = function (app) {
     const button = (text, primary) =>
       el("button", "font:inherit;cursor:pointer;border-radius:4px;padding:5px 14px;border:1px solid " + (primary ? "#5689e5;background:#5689e5;color:#fff" : "rgba(255,255,255,.2);background:transparent;color:#c9d2d8"), text);
     const reset = button("Restablecer", false);
-    reset.title = "Vuelve a los valores de fábrica (tinte, uniforme de la sala)";
+    reset.title = "Vuelve a los valores de fábrica (tinte en todos, uniforme de la sala)";
     reset.onclick = () => {
       for (const name of Object.keys(STYLE_DEFAULTS)) {
         if (!sameValue(values[name], STYLE_DEFAULTS[name])) change(name, STYLE_DEFAULTS[name], true);
