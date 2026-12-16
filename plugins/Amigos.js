@@ -22,9 +22,9 @@ module.exports = function (API) {
   const { Plugin, VariableType } = API;
   Object.setPrototypeOf(this, Plugin.prototype);
   Plugin.call(this, "Amigos", false, {
-    version: "1.6",
+    version: "1.8",
     author: "fedro47",
-    description: `Agregá amigos por su auth y mirá cuándo están conectados, en qué sala y con qué avatar, con un botón para unirte a su sala.
+    description: `Agregá amigos por su auth y mirá cuándo están conectados, en qué sala y con qué avatar, con un botón para unirte a su sala. Mandales mensajes privados desde el panel o con /md en el chat.
 Agregar a alguien le manda una solicitud que tiene que aceptar. Desde tu sala podés invitar a un amigo conectado.
 Funciona entre jugadores de este cliente que tengan este plugin y usen el mismo servidor.
 Abrí la lista con el botón "Amigos" o con la tecla F6.`,
@@ -50,11 +50,18 @@ Abrí la lista con el botón "Amigos" o con la tecla F6.`,
     value: true,
   });
   this.defineVariable({
-    name: "avisos",
-    description: "Mostrar un aviso cuando un amigo se conecta, entra a una sala o te manda una solicitud.",
+    name: "aparecerEnSala",
+    description: "Que los jugadores de tu misma sala que tienen este plugin te vean en \"En tu sala\" para agregarte (necesita compartirSala).",
     type: VariableType.Boolean,
     value: true,
   });
+  // Cada aviso se puede apagar por separado.
+  const aviso = (name, description) => this.defineVariable({ name, description, type: VariableType.Boolean, value: true });
+  aviso("avisarConexion", "Avisar cuando un amigo se conecta.");
+  aviso("avisarSala", "Avisar cuando un amigo entra a una sala.");
+  aviso("avisarSolicitudes", "Avisar cuando te mandan una solicitud o te aceptan una.");
+  aviso("avisarInvitaciones", "Avisar cuando un amigo te invita a su sala (la invitación aparece igual en el panel).");
+  aviso("avisarMensajes", "Mostrar los mensajes privados en el chat de la sala (o arriba si no estás en una).");
   this.defineVariable({
     name: "teclas",
     description: "Teclas que abren o cierran la lista de amigos.",
@@ -209,6 +216,7 @@ module.exports.client = function (app) {
         maxPlayers: Number.isFinite(listed?.data?.maxPlayers) ? listed.data.maxPlayers : null,
         host: !!room.isHost,
       },
+      visible: !!app.variables.aparecerEnSala,
     };
   }
 
@@ -354,6 +362,16 @@ module.exports.client = function (app) {
         case "invite":
           onInvite(msg);
           break;
+        case "dm":
+          onDm(msg);
+          break;
+        case "roomMates":
+          onRoomMates(msg);
+          break;
+        case "dmSent":
+        case "dmFailed":
+          onDmAck(msg, msg.t === "dmSent");
+          break;
         case "error":
           console.warn("Amigos: error del servidor:", msg.message);
           break;
@@ -373,6 +391,7 @@ module.exports.client = function (app) {
     if (relations) for (const f of relations.friends.values()) f.online = false;
     if (stopped) return;
     elsewhere = code === 4000;
+    failPending();
     connState = noAuth ? "noAuth" : elsewhere ? "elsewhere" : "disconnected";
     render();
     if (!elsewhere) scheduleRetry();
@@ -445,7 +464,7 @@ module.exports.client = function (app) {
       incoming: new Map((msg.incoming ?? []).filter((r) => AUTH.test(r?.auth)).map((r) => [r.auth, { name: text(r.name), avatar: r.avatar ?? null }])),
       outgoing: new Set((msg.outgoing ?? []).filter((a) => AUTH.test(a))),
     };
-    if (app.variables.avisos && !first) {
+    if (app.variables.avisarSolicitudes && !first) {
       const now = Date.now();
       for (const [auth, r] of relations.incoming) {
         if (serverIncoming.has(auth) || (justRemoved.get(auth) ?? 0) > now) continue;
@@ -479,11 +498,16 @@ module.exports.client = function (app) {
     }
     const now = { name: text(msg.name), avatar: msg.avatar ?? null, status: msg.status || {} };
     presence.set(msg.auth, now);
-    if (app.variables.avisos && relations && relations.friends.has(msg.auth)) {
+    if (relations && relations.friends.has(msg.auth)) {
       const name = displayName(msg.auth);
       const roomName = now.status.room?.name;
-      if (!before) app.toast(roomName ? `${name} está en ${roomName}` : `${name} se conectó`, { duration: 3500 });
-      else if (roomName && roomName !== before.status.room?.name) app.toast(`${name} entró a ${roomName}`, { duration: 3500 });
+      const { avisarConexion, avisarSala } = app.variables;
+      if (!before) {
+        if (roomName && avisarSala) app.toast(`${name} está en ${roomName}`, { duration: 3500 });
+        else if (avisarConexion) app.toast(`${name} se conectó`, { duration: 3500 });
+      } else if (roomName && roomName !== before.status.room?.name && avisarSala) {
+        app.toast(`${name} entró a ${roomName}`, { duration: 3500 });
+      }
     }
     render();
   }
@@ -540,6 +564,10 @@ module.exports.client = function (app) {
     relations?.outgoing.delete(auth);
     if (confirmingRemove === auth) confirmingRemove = null;
     if (renaming === auth) renaming = null;
+    if (openChat === auth) openChat = null;
+    delete chats[auth];
+    delete unread[auth];
+    saveChats();
     saveStore();
     render();
   }
@@ -587,8 +615,10 @@ module.exports.client = function (app) {
     invites.set(msg.from, { name: text(msg.name), room: msg.room, until: Date.now() + INVITE_FOR });
     const who = displayName(msg.from);
     const where = msg.room.name || "su sala";
-    app.toast(`${who} te invita a ${where}`, { duration: 5000 });
-    if (app.room) app.notice(`👥 ${who} te invita a ${where}: abrí Amigos para unirte`);
+    if (app.variables.avisarInvitaciones) {
+      app.toast(`${who} te invita a ${where}`, { duration: 5000 });
+      if (app.room) app.notice(`👥 ${who} te invita a ${where}: abrí Amigos para unirte`);
+    }
     render();
   }
   const sentInvites = new Map(); // auth → hasta cuándo se muestra "Invitado"
@@ -599,6 +629,124 @@ module.exports.client = function (app) {
     setTimeout(render, 4100);
   }
 
+  // ── Mensajes privados ──────────────────────────────────────────────────────
+  // La conversación con cada amigo se guarda acá (los últimos 100 mensajes): auth → [{ out, text,
+  // at, id, state }], con state "sending", "sent", "queued" (le llega cuando se conecte) o "failed".
+  const CHATS_KEY = "hbclient.friends.chats";
+  const MAX_HISTORY = 100;
+  const MAX_DM = 300;
+  let chats = {};
+  let unread = {}; // auth → mensajes sin leer
+  try {
+    const saved = JSON.parse(localStorage.getItem(CHATS_KEY));
+    if (saved?.chats && typeof saved.chats === "object") chats = saved.chats;
+    if (saved?.unread && typeof saved.unread === "object") unread = saved.unread;
+  } catch {
+    // todavía no hay mensajes
+  }
+  const saveChats = () => {
+    try {
+      localStorage.setItem(CHATS_KEY, JSON.stringify({ chats, unread }));
+    } catch {
+      // sin lugar: se pierde el historial, los mensajes igual llegan
+    }
+  };
+  const unreadTotal = () => Object.values(unread).reduce((a, b) => a + b, 0);
+  let openChat = null; // auth de la conversación abierta en el panel
+  let chatDraft = "";
+  let lastFrom = null; // el último que te escribió (para /r)
+
+  function pushMessage(auth, m) {
+    const list = (chats[auth] ||= []);
+    list.push(m);
+    if (list.length > MAX_HISTORY) list.splice(0, list.length - MAX_HISTORY);
+    saveChats();
+  }
+
+  // Manda un mensaje; devuelve un error para mostrar, o null.
+  function sendDm(auth, text) {
+    text = String(text || "").trim().slice(0, MAX_DM);
+    if (!text) return "Escribí algo.";
+    if (!relations?.friends.has(auth)) return "Solo les podés escribir a tus amigos.";
+    const id = Math.random().toString(36).slice(2, 10);
+    pushMessage(auth, { out: true, text, at: Date.now(), id, state: welcomed ? "sending" : "failed" });
+    if (welcomed) send({ t: "dm", to: auth, text, id });
+    render();
+    return welcomed ? null : "Sin conexión: el mensaje no se mandó.";
+  }
+
+  function onDmAck(msg, ok) {
+    const m = (chats[msg.to] || []).find((x) => x.id === msg.id);
+    if (!m) return;
+    m.state = ok ? (msg.queued ? "queued" : "sent") : "failed";
+    saveChats();
+    render();
+  }
+
+  function failPending() {
+    let changed = false;
+    for (const list of Object.values(chats)) {
+      for (const m of list) {
+        if (m.state === "sending") {
+          m.state = "failed";
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveChats();
+  }
+
+  function onDm(msg) {
+    if (!AUTH.test(msg.from) || typeof msg.text !== "string" || !msg.text.trim()) return;
+    const text = msg.text.slice(0, MAX_DM);
+    pushMessage(msg.from, { out: false, text, at: Number(msg.at) || Date.now() });
+    lastFrom = msg.from;
+    const reading = openChat === msg.from && !panel.hidden && !layout.min;
+    if (!reading) {
+      unread[msg.from] = (unread[msg.from] || 0) + 1;
+      saveChats();
+    }
+    if (app.variables.avisarMensajes && !reading) {
+      const line = `[MD] ${displayName(msg.from)}: ${text}`;
+      if (app.room) app.notice(line);
+      else app.toast(line, { duration: 5000 });
+    }
+    render();
+  }
+
+  function openChatWith(auth) {
+    openChat = auth;
+    chatDraft = "";
+    delete unread[auth];
+    saveChats();
+    confirmingRemove = null;
+    renaming = null;
+    focusChat = true;
+    if (panel.hidden) toggle();
+    else render();
+  }
+  let focusChat = false;
+
+  // El amigo al que se refiere un nombre escrito en el chat: su auth, o el nombre que le pusiste o
+  // el que usa (alcanza con el principio). { auth } o { error }.
+  function friendByName(query) {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return { error: "Falta a quién: /md <amigo> <mensaje>" };
+    const friends = store.friends.filter((f) => relations?.friends.has(f.auth));
+    const names = (f) => [f.alias, liveName(f.auth), displayName(f.auth)].filter(Boolean).map((n) => n.toLowerCase());
+    const exact = friends.filter((f) => f.auth.toLowerCase() === q || names(f).includes(q));
+    const found = exact.length ? exact : friends.filter((f) => names(f).some((n) => n.startsWith(q)));
+    if (found.length === 1) return { auth: found[0].auth };
+    if (!found.length) return { error: `No tenés ningún amigo que se llame "${query}".` };
+    return { error: `Hay varios: ${found.map((f) => displayName(f.auth)).join(", ")}. Escribí más del nombre.` };
+  }
+
+  function dmFromChat(auth, words) {
+    const text = words.join(" ");
+    const error = sendDm(auth, text);
+    app.notice(error ? `Amigos: ${error}` : `[MD] Para ${displayName(auth)}: ${text.trim().slice(0, MAX_DM)}`);
+  }
+
   function declineRequest(auth) {
     relations?.incoming.delete(auth);
     send({ t: "decline", from: auth });
@@ -606,7 +754,34 @@ module.exports.client = function (app) {
   }
 
   function liveName(auth) {
-    return presence.get(auth)?.name || relations?.friends.get(auth)?.name || relations?.incoming.get(auth)?.name || null;
+    return presence.get(auth)?.name || relations?.friends.get(auth)?.name || relations?.incoming.get(auth)?.name || knownNames.get(auth) || null;
+  }
+
+  // ── En tu sala: los otros jugadores de tu sala que tienen el plugin ─────────
+  let roomMates = []; // [{ auth, name, avatar }]
+  const knownNames = new Map(); // auth → nombre, de los que viste en una sala (para la lista de enviadas)
+  function onRoomMates(msg) {
+    const mine = me().auth;
+    roomMates = (Array.isArray(msg.players) ? msg.players : [])
+      .filter((p) => AUTH.test(p?.auth) && p.auth !== mine)
+      .map((p) => ({ auth: p.auth, name: text(p.name), avatar: typeof p.avatar === "string" ? p.avatar : null }));
+    for (const p of roomMates) knownNames.set(p.auth, p.name);
+    render();
+  }
+  let lastMatesAsk = 0;
+  function askRoomMates(force = false) {
+    if (!app.room || !welcomed || panel.hidden) return;
+    if (!force && Date.now() - lastMatesAsk < 9000) return;
+    lastMatesAsk = Date.now();
+    send({ t: "roomMates" });
+  }
+  // El jugador de tu sala al que se refiere un nombre (para /agregaramigo nombre).
+  function mateByName(query) {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return null;
+    const exact = roomMates.filter((p) => p.name.toLowerCase() === q);
+    const found = exact.length ? exact : roomMates.filter((p) => p.name.toLowerCase().startsWith(q));
+    return found.length === 1 ? found[0] : null;
   }
 
   function displayName(auth) {
@@ -651,7 +826,9 @@ module.exports.client = function (app) {
   width: 24px; height: 24px; border-radius: 4px; line-height: 1; padding: 0; }
 .hbf-icon:hover { background: var(--bg-hover, #2f3c43); color: var(--text-primary, #fff); }
 .hbf-panel.hbf-min .hbf-body, .hbf-panel.hbf-min .hbf-grip { display: none; }
-.hbf-body { flex: 1; overflow-y: auto; padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 8px; user-select: text; }
+.hbf-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 14px; display: flex; flex-direction: column; gap: 8px; user-select: text; }
+/* Cada parte mide lo que mide: si no entran, se baja con la ruedita (no se achican ni se recortan). */
+.hbf-body:not(.hbf-chatmode) > * { flex: none; }
 .hbf-body::-webkit-scrollbar { width: 8px; }
 .hbf-body::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, #445661); border-radius: 4px; }
 .hbf-body::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover, #59717f); }
@@ -716,6 +893,17 @@ module.exports.client = function (app) {
 .hbf-grip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none;
   background: linear-gradient(135deg, transparent 50%, var(--text-muted, #888) 50%, var(--text-muted, #888) 58%, transparent 58%, transparent 70%, var(--text-muted, #888) 70%, var(--text-muted, #888) 78%, transparent 78%); opacity: .7; }
 .hbf-grip:hover { opacity: 1; }
+.hbf-body.hbf-chatmode { overflow: hidden; }
+.hbf-chathead { display: flex; gap: 8px; align-items: center; flex: none; }
+.hbf-msgs { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 4px 2px; }
+.hbf-msgs::-webkit-scrollbar { width: 8px; }
+.hbf-msgs::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb, #445661); border-radius: 4px; }
+.hbf-msg { max-width: 82%; padding: 6px 10px; border-radius: 10px; align-self: flex-start; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg-odd-row, #222c31); user-select: text; }
+.hbf-msg.out { align-self: flex-end; background: var(--btn-primary, #244967); }
+.hbf-msg.failed { background: var(--btn-danger, #c13535); }
+.hbf-msg small { display: block; margin-top: 2px; font-size: 10px; color: var(--text-secondary, #bfbfbf); }
+.hbf-open { cursor: pointer; }
 .hbf-sent { font-size: 12px; font-weight: 700; color: var(--btn-success-hover, #46b83d); white-space: nowrap; flex: none; }
 .hbf-item .hbf-row { gap: 4px; flex: none; }
 /* Pantallas táctiles: sin mouse no hay "pasar por encima", así que todo se ve y es más grande. */
@@ -812,6 +1000,7 @@ module.exports.client = function (app) {
         items = [
           { label: "Unirse a su sala", disabled: !room, run: () => joinRoom(room) },
           { label: "Invitar a mi sala", disabled: !canInvite(auth), run: () => invite(auth) },
+          { label: "Mandar mensaje", run: () => openChatWith(auth) },
           copy,
           { label: "Cambiar nombre", run: () => startRename(auth) },
           "-",
@@ -821,6 +1010,15 @@ module.exports.client = function (app) {
         items = [
           { label: "Aceptar", run: () => addFriend(auth) },
           { label: "Rechazar", danger: true, run: () => declineRequest(auth) },
+          "-",
+          copy,
+        ];
+      } else if (kind === "mate") {
+        items = [{ label: "Agregar amigo", disabled: !!findFriend(auth), run: () => { addError = addFriend(auth) || ""; render(); } }, "-", copy];
+      } else if (kind === "invite") {
+        items = [
+          { label: "Unirse a su sala", run: () => joinRoom(room) },
+          { label: "Descartar", run: () => { invites.delete(auth); render(); } },
           "-",
           copy,
         ];
@@ -1091,13 +1289,19 @@ module.exports.client = function (app) {
     }
     return el("div", { class: `hbf-item ${p ? "" : "off"}`, title: auth, data: { auth, kind: "friend", room: room?.id && !sameRoom ? room.id : "" } },
       avatar(auth, p?.avatar ?? info?.avatar, p ? (inGame ? "game" : "on") : ""),
-      el("div", { class: "hbf-info" }, el("div", { class: "hbf-name", textContent: displayName(auth) }), sub),
+      el("div", { class: "hbf-info hbf-open", title: "Mandar mensaje", onclick: () => openChatWith(auth) },
+        el("div", { class: "hbf-name", textContent: displayName(auth) }), sub),
       room?.id && !sameRoom ? joinButton(auth, room.id) : null,
       canInvite(auth)
         ? (sentInvites.get(auth) ?? 0) > Date.now()
           ? el("span", { class: "hbf-sent", textContent: "Invitado ✓" })
           : button("Invitar", () => invite(auth), "sm")
         : null,
+      el("button", {
+        class: `hbf-btn sm ${unread[auth] ? "no" : ""}`, textContent: unread[auth] ? `💬 ${unread[auth]}` : "💬",
+        title: unread[auth] ? `${unread[auth]} mensaje${unread[auth] === 1 ? "" : "s"} sin leer` : "Mensajes",
+        onclick: () => openChatWith(auth),
+      }),
       el("button", { class: "hbf-x", textContent: "✕", title: "Quitar amigo", onclick: () => {
         confirmingRemove = auth;
         render();
@@ -1117,8 +1321,9 @@ module.exports.client = function (app) {
     headReq.textContent = [
       incomingCount ? `${incomingCount} solicitud${incomingCount === 1 ? "" : "es"}` : "",
       inviteCount ? `${inviteCount} invitación${inviteCount === 1 ? "" : "es"}` : "",
+      unreadTotal() ? `💬 ${unreadTotal()}` : "",
     ].filter(Boolean).join(" · ");
-    headReq.hidden = !(incomingCount || inviteCount) || !layout.min;
+    headReq.hidden = !headReq.textContent || !layout.min;
     minBtn.textContent = layout.min ? "▢" : "–";
     minBtn.title = layout.min ? "Expandir" : "Minimizar";
     if (panel.hidden || layout.min) return;
@@ -1128,6 +1333,28 @@ module.exports.client = function (app) {
     }
     renderLater = false;
     usedPics.clear();
+
+    if (openChat && relations && !relations.friends.has(openChat)) openChat = null;
+    body.classList.toggle("hbf-chatmode", !!openChat);
+    if (openChat) {
+      if (unread[openChat]) {
+        delete unread[openChat];
+        saveChats();
+        render(); // la barra, con el contador ya sin estos
+        return;
+      }
+      const hadFocus = document.activeElement?.dataset?.hbf === "chat";
+      body.replaceChildren(...chatView(openChat));
+      const msgs = body.querySelector(".hbf-msgs");
+      msgs.scrollTop = msgs.scrollHeight;
+      if (hadFocus || focusChat) {
+        focusChat = false;
+        const input = body.querySelector('[data-hbf="chat"]');
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      return;
+    }
 
     const scroll = body.scrollTop;
     const focused = document.activeElement?.dataset?.hbf;
@@ -1201,6 +1428,7 @@ module.exports.client = function (app) {
       el("div", { class: "hbf-row" }, authInput),
       el("div", { class: "hbf-row" }, aliasInput, button("Enviar solicitud", submit, "ok")),
       addError ? el("div", { class: "hbf-error", textContent: addError }) : null,
+      ...mateSection(),
       incoming.length ? el("div", { class: "hbf-section", textContent: `Solicitudes recibidas (${incoming.length})` }) : null,
       incoming.length ? el("div", { class: "hbf-list" }, incoming) : null,
       el("div", { class: "hbf-section", textContent: `Amigos · ${presence.size}/${accepted.length} conectados` }),
@@ -1219,6 +1447,58 @@ module.exports.client = function (app) {
     }
   }
 
+  // Los de tu sala que tienen el plugin y todavía no son tus amigos.
+  function mateSection() {
+    if (!app.room) return [];
+    const rows = roomMates.filter((p) => !relations?.friends.has(p.auth)).map((p) => {
+      const sent = !!findFriend(p.auth);
+      const asked = relations?.incoming.has(p.auth);
+      return el("div", { class: "hbf-item", title: p.auth, data: { auth: p.auth, kind: "mate" } },
+        avatar(p.auth, p.avatar),
+        el("div", { class: "hbf-info" },
+          el("div", { class: "hbf-name", textContent: p.name }),
+          el("div", { class: "hbf-sub", textContent: sent ? "Solicitud enviada" : asked ? "Te mandó una solicitud" : "Está en tu sala" })),
+        sent ? null : button(asked ? "Aceptar" : "Agregar", () => { addError = addFriend(p.auth) || ""; render(); }, "ok sm"));
+    });
+    if (!rows.length) return [];
+    return [el("div", { class: "hbf-section", textContent: `En tu sala (${rows.length})` }), el("div", { class: "hbf-list" }, rows)];
+  }
+
+  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const STATE_TEXT = { sending: " · enviando…", queued: " · le llega cuando se conecte", failed: " · no se mandó" };
+
+  function chatView(auth) {
+    const p = presence.get(auth);
+    const where = p ? (p.status?.room?.name ? `En ${p.status.room.name}` : SCREENS[p.status?.screen] || "Conectado") : "Desconectado: le llega cuando entre";
+    const head = el("div", { class: "hbf-chathead" },
+      button("←", () => { openChat = null; render(); }, "sm"),
+      avatar(auth, p?.avatar ?? relations?.friends.get(auth)?.avatar, p ? "on" : ""),
+      el("div", { class: "hbf-info" }, el("div", { class: "hbf-name", textContent: displayName(auth) }), el("div", { class: "hbf-sub", textContent: where })));
+    const list = chats[auth] || [];
+    const msgs = el("div", { class: "hbf-msgs" },
+      list.length
+        ? list.map((m) => el("div", { class: `hbf-msg ${m.out ? "out" : "in"} ${m.state || ""}` },
+          el("span", { textContent: m.text }),
+          el("small", { textContent: clock(m.at) + (m.out ? STATE_TEXT[m.state] || "" : "") })))
+        : el("div", { class: "hbf-empty", textContent: `Todavía no hay mensajes. En una sala también podés escribir /md ${(findFriend(auth)?.alias || liveName(auth) || "nombre").split(" ")[0]} hola` }));
+    const input = el("input", { placeholder: "Escribí un mensaje…", value: chatDraft, maxLength: MAX_DM, oninput: (e) => { chatDraft = e.target.value; } });
+    input.dataset.hbf = "chat";
+    let chatError = "";
+    const go = () => {
+      if (!chatDraft.trim()) return;
+      chatError = sendDm(auth, chatDraft) || "";
+      chatDraft = "";
+      focusChat = true;
+      render();
+      if (chatError) app.toast(chatError, { duration: 3000 });
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") go();
+      if (e.key === "Escape") { openChat = null; render(); }
+    });
+    return [head, msgs, el("div", { class: "hbf-row" }, input, button("Enviar", go, "ok"))];
+  }
+
   function toggle() {
     panel.hidden = !panel.hidden;
     addError = "";
@@ -1228,6 +1508,7 @@ module.exports.client = function (app) {
     if (!panel.hidden) applyLayout();
     // Abrirlo acá lo vuelve a conectar acá (y la otra ventana queda como "abierto en otra ventana").
     if (!panel.hidden && elsewhere) reconnect();
+    if (!panel.hidden) askRoomMates(true);
     render();
   }
 
@@ -1247,6 +1528,7 @@ module.exports.client = function (app) {
       lastName = name;
       send({ t: "name", name });
     }
+    askRoomMates();
     // No mientras lo usás: un redibujo entre apretar y soltar el mouse se comería el clic.
     const usingIt = Date.now() - lastTouch < 4000 || (canHover && panel.matches(":hover"));
     if (!panel.hidden && !endDrag && !usingIt && document.activeElement?.closest?.(".hbf-panel") == null) render();
@@ -1257,11 +1539,28 @@ module.exports.client = function (app) {
   app.addButton({ place: "game", label: "👥", title: "Lista de amigos (F6)", onClick: toggle });
   app.addHotkey("teclas", toggle);
   app.addChatCommand("amigos", toggle, { description: "Abre la lista de amigos" });
-  app.addChatCommand("agregaramigo", ([auth, ...alias]) => {
-    const error = addFriend(auth, alias.join(" "));
-    app.notice(error || `Le mandaste una solicitud a ${displayName(String(auth).trim())}`);
-  }, { description: "/agregaramigo <auth> [nombre]" });
+  app.addChatCommand("agregaramigo", (words) => {
+    // Un auth (con un nombre opcional), o el nombre de alguien de tu sala que tiene el plugin.
+    const isAuth = AUTH.test(authIn(words[0]));
+    const mate = isAuth ? null : mateByName(words.join(" "));
+    if (!isAuth && !mate) {
+      app.notice(`Amigos: no hay nadie en tu sala que se llame "${words.join(" ")}" y tenga el plugin. También podés pegar su auth.`);
+      return;
+    }
+    const auth = mate ? mate.auth : words[0];
+    const error = addFriend(auth, mate ? "" : words.slice(1).join(" "));
+    app.notice(error || `Le mandaste una solicitud a ${displayName(authIn(auth))}`);
+  }, { description: "/agregaramigo <auth o nombre de alguien de la sala>" });
   app.addChatCommand("miauth", () => app.notice(`Tu auth: ${me().auth || "-"}`), { description: "Muestra tu auth" });
+  app.addChatCommand("md", ([who, ...words]) => {
+    const found = friendByName(who);
+    if (found.error) app.notice(`Amigos: ${found.error}`);
+    else dmFromChat(found.auth, words);
+  }, { description: "/md <amigo> <mensaje>: mensaje privado a un amigo" });
+  app.addChatCommand("r", (words) => {
+    if (!lastFrom || !relations?.friends.has(lastFrom)) app.notice("Amigos: todavía nadie te mandó un mensaje.");
+    else dmFromChat(lastFrom, words);
+  }, { description: "/r <mensaje>: le responde al último que te escribió" });
 
   app.on("beforeJoin", ({ roomId }) => { lastJoinId = roomId; });
   app.on("screenChanged", () => { sendStatus(); render(); });
@@ -1270,8 +1569,9 @@ module.exports.client = function (app) {
     if (noAuth) reconnect();
     else sendStatus();
     render(); // aparecen los botones de invitar
+    setTimeout(() => askRoomMates(true), 1500); // cuando el servidor ya sabe en qué sala estás
   });
-  app.on("roomLeft", () => { lastJoinId = null; confirmingJoin = null; sendStatus(); render(); });
+  app.on("roomLeft", () => { lastJoinId = null; confirmingJoin = null; roomMates = []; sendStatus(); render(); });
   try {
     app.on("avatarChanged", () => { syncAvatar().then(render); }); // API v3
   } catch {
@@ -1282,6 +1582,7 @@ module.exports.client = function (app) {
   // Cambios en Ajustes: otro servidor, compartir sala o compartir avatar.
   let lastUrl = app.variables.servidor;
   let lastShare = app.variables.compartirSala;
+  let lastVisible = app.variables.aparecerEnSala;
   let lastShareAvatar = app.variables.compartirAvatar;
   const watchSettings = setInterval(() => {
     const vars = app.variables;
@@ -1289,9 +1590,11 @@ module.exports.client = function (app) {
       lastUrl = vars.servidor;
       reconnect();
     }
-    if (vars.compartirSala !== lastShare) {
+    if (vars.compartirSala !== lastShare || vars.aparecerEnSala !== lastVisible) {
       lastShare = vars.compartirSala;
+      lastVisible = vars.aparecerEnSala;
       sendStatus();
+      setTimeout(() => askRoomMates(true), 600);
     }
     if (vars.compartirAvatar !== lastShareAvatar) {
       lastShareAvatar = vars.compartirAvatar;
