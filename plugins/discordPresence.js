@@ -57,7 +57,7 @@ function toRpcActivity(activity) {
   let out = {};
   activity.details && (out.details = String(activity.details).slice(0, 128)), activity.state && (out.state = String(activity.state).slice(0, 128)), activity.startTimestamp && (out.timestamps = { start: Math.floor(activity.startTimestamp) });
   let assets = {};
-  return activity.largeImageKey && (assets.large_image = activity.largeImageKey), activity.largeImageText && (assets.large_text = String(activity.largeImageText).slice(0, 128)), Object.keys(assets).length && (out.assets = assets), activity.partyId && (out.party = { id: activity.partyId }, activity.partySize && (out.party.size = [activity.partySize, Math.max(activity.partySize, activity.partyMax || 0)])), activity.buttons?.length && (out.buttons = activity.buttons.slice(0, 2)), activity.instance !== void 0 && (out.instance = !!activity.instance), out;
+  return activity.largeImageKey && (assets.large_image = activity.largeImageKey), activity.largeImageText && (assets.large_text = String(activity.largeImageText).slice(0, 128)), Object.keys(assets).length && (out.assets = assets), activity.partyId && (out.party = { id: activity.partyId }, activity.partySize && activity.partyMax && (out.party.size = [activity.partySize, Math.max(activity.partySize, activity.partyMax)])), activity.buttons?.length && (out.buttons = activity.buttons.slice(0, 2)), activity.instance !== void 0 && (out.instance = !!activity.instance), out;
 }
 var CONNECT_TIMEOUT_MS = 5e3;
 function connect({ net, Buffer: Buffer2, clientId, onClose = () => {
@@ -124,7 +124,7 @@ var DEFAULT_APPLICATION_ID = "1546333305178169374", DEFAULT_IMAGE = "https://cdn
 function DiscordPresence(API) {
   let { Plugin, VariableType } = API;
   Object.setPrototypeOf(this, Plugin.prototype), Plugin.call(this, "discordPresence", !1, {
-    version: "2.2",
+    version: "2.3",
     author: "EduMejorado",
     description: "Shows your HaxBall activity in Discord (Rich Presence). Discord must be open on this PC. No token or password is used.",
     allowFlags: 0
@@ -236,7 +236,7 @@ async function uploadImage(file) {
   if (!response.ok || !/^https:\/\/files\.catbox\.moe\/\S+$/.test(text)) throw new Error(text.slice(0, 120) || `HTTP ${response.status}`);
   return text;
 }
-function activityFor(app, startedAt) {
+function activityFor(app, startedAt, roomMax) {
   let settings = app.variables, chosen = settings.useImageFile ? readImageFile()?.url : "", image = `${settings.largeImage || chosen || DEFAULT_IMAGE}`.trim(), common = {
     name: APP_NAME,
     ...settings.showElapsedTime ? { startTimestamp: startedAt } : {},
@@ -246,12 +246,12 @@ function activityFor(app, startedAt) {
     instance: !0
   }, room = app.room;
   if (!room) return { ...common, details: SCREEN_DETAILS[app.screen] ?? "In the menu", state: APP_NAME };
-  let players = room.players?.length ?? 0, max = Math.max(players, Number(room.maxPlayerCount) || 0), details = room.currentPlayer?.team?.id === 0 ? "Spectating" : room.gameState ? "Playing a match" : "In a room";
+  let players = room.players?.length ?? 0, max = (room.isHost ? Number(room.maxPlayerCount) : Number(roomMax)) || 0, details = room.currentPlayer?.team?.id === 0 ? "Spectating" : room.gameState ? "Playing a match" : "In a room";
   return {
     ...common,
     details,
     state: settings.showRoomName && room.name ? room.name : "HaxBall room",
-    ...settings.showPlayerCount && players > 0 ? { partyId: partyId(room.name), partySize: players, partyMax: max } : {}
+    ...settings.showPlayerCount && players > 0 ? { partyId: partyId(room.name), partySize: players, ...max ? { partyMax: max } : {} } : {}
   };
 }
 DiscordPresence.client = function(app) {
@@ -262,7 +262,7 @@ DiscordPresence.client = function(app) {
     app.toast("Discord Rich Presence needs the desktop app"), console.warn("Discord Rich Presence unavailable:", error);
     return;
   }
-  let instance = () => app.instance ?? { id: "main", active: !0 }, id = String(instance().id ?? "main"), startedAt = Date.now(), checkedFile = null, uploading = !1, checkImageFile = () => {
+  let instance = () => app.instance ?? { id: "main", active: !0 }, id = String(instance().id ?? "main"), startedAt = Date.now(), checkedFile = null, uploading = !1, joiningRoomId = null, roomMax = null, checkImageFile = () => {
     let file = app.variables.imageFile;
     !file || typeof file != "object" || file === checkedFile || uploading || (checkedFile = file, !sameFile(readImageFile(), file) && (uploading = !0, app.toast("Uploading the image for Discord\u2026"), uploadImage(file).then((url) => {
       localStorage.setItem(IMAGE_KEY, JSON.stringify({ url, name: file.name, size: file.size, lastModified: file.lastModified })), app.toast("Image ready: Discord shows it now"), update();
@@ -272,11 +272,24 @@ DiscordPresence.client = function(app) {
   }, update = () => {
     checkImageFile();
     let clientId = `${app.variables.applicationId || DEFAULT_APPLICATION_ID}`.replace(/\D/g, "");
-    manager.update(id, { clientId, activity: activityFor(app, startedAt) }, instance().active);
+    manager.update(id, { clientId, activity: activityFor(app, startedAt, roomMax) }, instance().active);
   }, restart = () => {
     startedAt = Date.now(), update();
   };
-  app.on("screenChanged", restart), app.instance !== void 0 && app.on("instanceChanged", update);
+  app.on("beforeJoin", ({ roomId } = {}) => {
+    joiningRoomId = roomId ?? null;
+  }), app.on("roomJoined", async () => {
+    roomMax = null, update();
+    let roomId = joiningRoomId;
+    if (roomId)
+      try {
+        let rooms = await globalThis.API?.Utils?.getRoomList?.() ?? [], max = Number(rooms.find((r) => r.id === roomId)?.data?.maxPlayers) || null;
+        roomId === joiningRoomId && (roomMax = max), update();
+      } catch {
+      }
+  }), app.on("roomLeft", () => {
+    joiningRoomId = null, roomMax = null;
+  }), app.on("screenChanged", restart), app.instance !== void 0 && app.on("instanceChanged", update);
   let timer = setInterval(update, UPDATE_MS);
   return update(), () => {
     clearInterval(timer), manager.remove(id);
