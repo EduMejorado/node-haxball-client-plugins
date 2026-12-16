@@ -1,7 +1,7 @@
 module.exports = function (API) {
   const { Plugin, VariableType } = API;
   Object.setPrototypeOf(this, Plugin.prototype);
-  Plugin.call(this, "GifAvatars", false, {
+  Plugin.call(this, "AvatarSync", false, {
     version: "3.0",
     author: "JerryOldson",
     description:
@@ -37,7 +37,7 @@ module.exports = function (API) {
   });
   this.defineVariable({
     name: "syncToken",
-    description: "Opcional: tu clave secreta de sincronización. Dejala vacía y se crea sola. Para usar el mismo nick en otra PC, copiá la clave (/gif token) y pegala acá.",
+    description: "Opcional: tu clave secreta de sincronización. Dejala vacía y se crea sola. Para usar el mismo nick en otra PC, copiá la clave (/avatarsync token) y pegala acá.",
     type: VariableType.String,
     value: "",
     range: { max: 128 },
@@ -46,11 +46,11 @@ module.exports = function (API) {
 
 module.exports.client = function (app) {
   const notice = (text) => {
-    console.log("[GifAvatars] " + text);
-    try { app.notice("[GifAvatars] " + text); } catch (_) {}
+    console.log("[AvatarSync] " + text);
+    try { app.notice("[AvatarSync] " + text); } catch (_) {}
   };
 
-  // Necesita la versión de la app que elige GIFs en el selector de avatar y dibuja avatares ajenos.
+  // Necesita la versión de la app que guarda el avatar elegido (imagen o GIF) y dibuja avatares ajenos.
   if (!(app.version >= 3) || typeof app.setPlayerAvatar !== "function" || typeof app.getMyAvatar !== "function") {
     notice("Esta versión del cliente no permite sincronizar avatares: actualizá la app.");
     return;
@@ -72,6 +72,7 @@ module.exports.client = function (app) {
     path = require("path");
     os = require("os");
   } catch (_) {}
+  // Mismo archivo y clave que usaba GifAvatars, el nombre anterior de este plugin: así se conserva la clave del nick.
   const SYNC_FILE = fs ? path.join(os.homedir(), ".haxball-gifavatars", "sync.json") : null;
   const STORAGE_KEY = "GifAvatars.sync";
   const syncState = { token: "", pendingClear: false };
@@ -95,7 +96,7 @@ module.exports.client = function (app) {
         localStorage.setItem(STORAGE_KEY, data);
       }
     } catch (e) {
-      console.error("[GifAvatars] No pude guardar el estado de sincronización:", e);
+      console.error("[AvatarSync] No pude guardar el estado de sincronización:", e);
     }
   }
 
@@ -338,7 +339,7 @@ module.exports.client = function (app) {
       for (const [n, r] of remote) if (!present.has(n) && now - r.at > 300000) remote.delete(n);
       if (want.length) refreshRemote(base, want);
     } catch (e) {
-      console.error("[GifAvatars]", e);
+      console.error("[AvatarSync]", e);
     }
   }
 
@@ -370,10 +371,10 @@ module.exports.client = function (app) {
   );
 
   // --- Comando de chat ---
-  const HELP = "Uso: /gif sync (sincroniza ahora) | /gif status | /gif clear (quita tu avatar del servidor) | /gif token. Tu avatar se elige en Configuración → Misc → Avatar.";
+  const HELP = "Uso: /avatarsync sync (sincroniza ahora) | /avatarsync status | /avatarsync clear (quita tu avatar del servidor) | /avatarsync token. Tu avatar se elige en Configuración → Misc → Avatar.";
   removers.push(
     app.addChatCommand(
-      "gif",
+      "avatarsync",
       (args) => {
         const low = norm((Array.isArray(args) ? args : String(args || "").split(/\s+/)).join(" ")).toLowerCase();
         if (low === "sync") {
@@ -405,7 +406,7 @@ module.exports.client = function (app) {
           notice(HELP);
         }
       },
-      { description: "Sincronización de avatares: /gif sync, /gif status, /gif clear, /gif token." }
+      { description: "Sincronización de avatares: /avatarsync sync, /avatarsync status, /avatarsync clear, /avatarsync token." }
     )
   );
 
